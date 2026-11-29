@@ -15,6 +15,8 @@ const STORE_KEY = '36love';
 const NAME_KEY = '36love:name';
 const NAME_MAX = 24;
 const LEAD_MS = 3000;
+// So lange bleiben beide Daumen sichtbar, bevor die nächste Ansicht kommt.
+const CHEER_MS = 1500;
 
 const params = new URLSearchParams(location.search);
 // ?t=10 verkürzt den Timer zum Ausprobieren auf 10 Sekunden.
@@ -63,6 +65,8 @@ let ticker = null;
 let chimed = false;
 let wakeLock = null;
 let leaveArmed = null;
+let shownStep = null;
+let cheerTimer = null;
 
 // ------------------------------------------------------------ Hilfen
 
@@ -279,6 +283,9 @@ function leaveSession() {
   clearSaved();
   clearInterval(ticker);
   ticker = null;
+  clearTimeout(cheerTimer);
+  cheerTimer = null;
+  shownStep = null;
   chimed = false;
   sound.release();
   Object.assign(state, {
@@ -374,10 +381,31 @@ function paintTimer() {
 
 // ------------------------------------------------------------ Ansichten
 
-function currentView() {
+// Der angezeigte Schritt folgt dem gemeinsamen Schritt mit kurzer Verzögerung:
+// Haben beide bestätigt, bleiben erst beide Daumen stehen, dann geht es weiter.
+function displayStep() {
+  const real = step();
+  if (state.phase !== 'session') {
+    shownStep = null;
+    return real;
+  }
+  if (shownStep === null || shownStep < 0 || real <= shownStep) {
+    shownStep = real;
+    return real;
+  }
+  if (!cheerTimer) {
+    cheerTimer = setTimeout(() => {
+      cheerTimer = null;
+      shownStep = step();
+      render();
+    }, CHEER_MS);
+  }
+  return shownStep;
+}
+
+function currentView(s) {
   if (state.phase !== 'session') return state.phase;
   if (state.full) return 'full';
-  const s = step();
   if (s < 0) return state.host ? 'lobby-host' : 'lobby-guest';
   if (s === 0) return 'intro';
   if (s <= LAST_QUESTION) return `q${s}`;
@@ -512,8 +540,8 @@ function gapFor(s) {
 }
 
 function render(force) {
-  const view = currentView();
-  const s = step();
+  const s = displayStep();
+  const view = currentView(s);
   const isQuestion = /^q\d+$/.test(view);
   const changed = force === true || view !== viewKey;
 
@@ -548,10 +576,13 @@ function render(force) {
     el.pair.style.setProperty('--nudge', `${Math.max(0, Math.round((30 - gapFor(s)) / 2))}px`);
     el.pair.classList.toggle('me-ready', mine);
     el.pair.classList.toggle('peer-ready', theirs);
+    el.pair.classList.toggle('both-ready', mine && theirs);
     el.confirm.disabled = mine;
     el.confirm.textContent = isQuestion ? 'Beantwortet – weiter' : 'Bereit';
     el.legendPeer.textContent = peerLabel(true);
-    el.status.textContent = mine
+    el.status.textContent = mine && theirs
+      ? ''
+      : mine
       ? `Warte auf ${peerLabel(false)} …`
       : theirs
         ? `${peerLabel(true)} wartet auf dich.`
