@@ -1,5 +1,7 @@
 # 36 Fragen zum Verlieben
 
+**Zur App: <https://casparjones.github.io/36-question-love/>**
+
 Die 36 Fragen nach Arthur Aron (1997) als Webapp für zwei Geräte. Beide gehen
 gemeinsam durch die Fragen; weiter geht es erst, wenn beide bestätigt haben. Am
 Ende läuft ein gemeinsamer 4-Minuten-Timer für den Blickkontakt, der mit einem
