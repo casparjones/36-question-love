@@ -1,0 +1,46 @@
+# Veröffentlicht die App auf GitHub Pages.
+# Ist die Repository-Variable FIREBASE_URL gesetzt, wird sie in config.js
+# geschrieben und die App nutzt Firebase statt des öffentlichen MQTT-Brokers.
+name: GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: config.js aus Repository-Variable erzeugen
+        if: ${{ vars.FIREBASE_URL != '' }}
+        env:
+          FIREBASE_URL: ${{ vars.FIREBASE_URL }}
+        run: |
+          node -e 'require("fs").writeFileSync("config.js", "window.APP_CONFIG = " + JSON.stringify({ firebaseUrl: process.env.FIREBASE_URL }) + ";\n")'
+
+      - name: Seite zusammenstellen
+        run: |
+          mkdir _site
+          cp -r index.html config.js css js fonts vendor .nojekyll _site/
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4
