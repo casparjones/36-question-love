@@ -19,6 +19,10 @@ im Repository, es wird nichts von fremden CDNs geladen.
    die bestätigt hat, erscheint ein Daumen.
 4. Nach Frage 36 klicken beide „Bereit“, dann läuft der Timer auf beiden Geräten.
 
+Verlässt jemand die Runde, schließt den Tab oder verliert die Verbindung, sieht
+das andere Gerät ein zerbrochenes Herz mit einem Hinweis. Nach einem Neuladen
+oder einer kurzen Unterbrechung geht es an derselben Stelle weiter.
+
 ## Lokal ausprobieren
 
 ```sh

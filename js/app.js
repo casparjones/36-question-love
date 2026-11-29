@@ -17,6 +17,10 @@ const NAME_MAX = 24;
 const LEAD_MS = 3000;
 // So lange bleiben beide Daumen sichtbar, bevor die nächste Ansicht kommt.
 const CHEER_MS = 1500;
+// Jedes Gerät meldet sich regelmäßig. Bleibt das Gegenüber länger still, gilt
+// seine Verbindung als verloren.
+const BEAT_MS = 4000;
+const PEER_TIMEOUT_MS = 14000;
 
 const params = new URLSearchParams(location.search);
 // ?t=10 verkürzt den Timer zum Ausprobieren auf 10 Sekunden.
@@ -55,6 +59,8 @@ const state = {
   ack: 0,
   peerId: null,
   peerAck: 0,
+  peerLeft: false, // das Gegenüber hat die Runde ausdrücklich beendet
+  peerAway: false, // das Gegenüber hat die Seite geschlossen oder neu geladen
   timerStart: 0,
   rang: false,
 };
@@ -67,6 +73,9 @@ let wakeLock = null;
 let leaveArmed = null;
 let shownStep = null;
 let cheerTimer = null;
+let pulse = null;
+let peerSeen = 0; // wann zuletzt ein neues Lebenszeichen ankam
+let peerBeat;
 
 // ------------------------------------------------------------ Hilfen
 
@@ -184,19 +193,60 @@ function step() {
 
 // ------------------------------------------------------------ Sitzung
 
-function publish() {
+function publish(extra) {
   if (!sync) return;
-  sync.publish({ v: 1, name: state.name, ack: state.ack, peer: state.peerId, seen: state.peerAck });
+  sync.publish({
+    v: 1,
+    name: state.name,
+    ack: state.ack,
+    peer: state.peerId,
+    seen: state.peerAck,
+    beat: Date.now(), // Lebenszeichen: ändert sich mit jeder Meldung
+    ...extra,
+  });
+}
+
+function peerQuiet() {
+  return Date.now() - peerSeen > PEER_TIMEOUT_MS;
+}
+
+// Der Browser bemerkt fehlendes Netz meist früher als die Sync-Verbindung.
+function selfOnline() {
+  return state.online && navigator.onLine !== false;
+}
+
+// Ist die eigene Verbindung weg, sagt die Stille nichts über das Gegenüber.
+function peerGone() {
+  return Boolean(state.peerId) && (state.peerAway || (selfOnline() && peerQuiet()));
+}
+
+function beat() {
+  if (state.phase !== 'session') return;
+  if (viewKey !== 'done') publish();
+  render();
 }
 
 function onPeer(id, data) {
   if (state.phase !== 'session') return;
+  if (data.will === true) {
+    // Vom Broker statt vom Gerät: die Verbindung des Gegenübers ist abgerissen.
+    // Die Meldung trägt keinen Stand; das nächste Lebenszeichen hebt sie auf.
+    if (id === state.peerId && !state.peerAway && !state.peerLeft) {
+      state.peerAway = true;
+      render();
+    }
+    return;
+  }
   const ack = Number.isInteger(data.ack) ? Math.max(0, Math.min(STEP_TIMER, data.ack)) : 0;
+  const left = data.left === true;
+  const away = data.away === true;
   let changed = false;
+  let presence = false;
 
   if (!state.peerId) {
     // Das erste Gerät, das noch frei ist oder uns schon kennt, wird unser Gegenüber.
     if (data.peer && data.peer !== state.me) return;
+    if (left || away) return; // Überbleibsel von jemandem, der schon gegangen ist
     state.peerId = id;
     changed = true;
   } else if (id !== state.peerId) {
@@ -206,6 +256,17 @@ function onPeer(id, data) {
     state.full = true;
     render();
     return;
+  }
+
+  if (data.beat !== peerBeat) {
+    peerBeat = data.beat;
+    if (peerQuiet()) presence = true;
+    peerSeen = Date.now();
+  }
+  if (left !== state.peerLeft || away !== state.peerAway) {
+    state.peerLeft = left;
+    state.peerAway = away;
+    presence = true;
   }
 
   if (ack > state.peerAck) {
@@ -222,14 +283,19 @@ function onPeer(id, data) {
   } else if (renamed) {
     save();
     render(true);
-  } else if (data.seen !== state.ack) {
-    publish(); // das Gegenüber hat unseren Stand noch nicht – erneut senden
+  } else {
+    if (presence) render();
+    // Das Gegenüber hat unseren Stand noch nicht – erneut senden.
+    if (data.seen !== state.ack && !left && !away) publish();
   }
 }
 
 function onStatus(status) {
+  const wasOnline = state.online;
   state.denied = status === 'denied';
   state.online = status === 'online';
+  // Nach einer eigenen Unterbrechung dem Gegenüber Zeit für ein Lebenszeichen geben.
+  if (state.online && !wasOnline) peerSeen = Date.now();
   render();
 }
 
@@ -267,9 +333,15 @@ async function startSession({ room, host, saved }) {
     peerId: saved ? saved.peerId : null,
     peerAck: saved ? saved.peerAck : 0,
     peerName: saved ? saved.peerName || '' : '',
+    peerLeft: false,
+    peerAway: false,
     timerStart: saved ? saved.timerStart : 0,
     rang: saved ? saved.rang : false,
   });
+  peerSeen = Date.now();
+  peerBeat = undefined;
+  clearInterval(pulse);
+  pulse = setInterval(beat, BEAT_MS);
   setUrlRoom(state.room);
   save();
   publish();
@@ -278,8 +350,12 @@ async function startSession({ room, host, saved }) {
 }
 
 function leaveSession() {
+  // Dem Gegenüber Bescheid geben, bevor die Verbindung endet.
+  if (sync && state.phase === 'session' && state.peerId) publish({ left: true });
   if (sync) sync.close();
   sync = null;
+  clearInterval(pulse);
+  pulse = null;
   clearSaved();
   clearInterval(ticker);
   ticker = null;
@@ -301,6 +377,8 @@ function leaveSession() {
     peerName: '',
     ack: 0,
     peerAck: 0,
+    peerLeft: false,
+    peerAway: false,
     timerStart: 0,
     rang: false,
   });
@@ -407,6 +485,11 @@ function currentView(s) {
   if (state.phase !== 'session') return state.phase;
   if (state.full) return 'full';
   if (s < 0) return state.host ? 'lobby-host' : 'lobby-guest';
+  // Während Timer und Abschluss liegen die Geräte beiseite – dort nicht stören.
+  if (s <= STEP_GAZE) {
+    if (state.peerLeft) return 'peer-left';
+    if (peerGone()) return 'peer-lost';
+  }
   if (s === 0) return 'intro';
   if (s <= LAST_QUESTION) return `q${s}`;
   if (s === STEP_GAZE) return 'gaze';
@@ -419,6 +502,26 @@ function toneFor(view) {
     return ['dawn', 'dusk', 'night'][QUESTIONS[Number(view.slice(1)) - 1].round];
   }
   return 'dawn';
+}
+
+// Zwei Hälften desselben Herzens, entlang eines gezackten Risses getrennt.
+function brokenHeart() {
+  const shape = `
+        <polygon points="48,102 100,154 152,102 128,78 100,78 72,78"/>
+        <circle cx="72" cy="78" r="34"/>
+        <circle cx="128" cy="78" r="34"/>`;
+  const crack = '100,0 100,44 109,68 93,90 106,112 96,132 100,156 100,200';
+  return `
+    <svg class="heart heart-broken" viewBox="0 0 200 200" aria-hidden="true" focusable="false">
+      <defs>
+        <clipPath id="heart-cut-me"><polygon points="0,0 ${crack} 0,200"/></clipPath>
+        <clipPath id="heart-cut-peer"><polygon points="200,0 ${crack} 200,200"/></clipPath>
+      </defs>
+      <g class="heart-half is-me"><g clip-path="url(#heart-cut-me)">${shape}
+      </g></g>
+      <g class="heart-half is-peer"><g clip-path="url(#heart-cut-peer)">${shape}
+      </g></g>
+    </svg>`;
 }
 
 const templates = {
@@ -464,6 +567,23 @@ const templates = {
     <p class="lead">Hier sind bereits zwei Geräte verbunden. Öffnet gemeinsam einen neuen Raum.</p>
     <div class="actions">
       <button class="btn" type="button" data-action="leave">Zurück zum Anfang</button>
+    </div>`,
+
+  'peer-left': () => `
+    ${brokenHeart()}
+    <h1 class="heading">${escapeHtml(peerLabel(true))} hat die Runde verlassen</h1>
+    <p class="lead">Die Verbindung wurde beendet. Wenn ihr weitermachen wollt, öffnet gemeinsam einen neuen Raum.</p>
+    <div class="actions">
+      <button class="btn" type="button" data-action="leave">Zurück zum Anfang</button>
+    </div>`,
+
+  'peer-lost': () => `
+    ${brokenHeart()}
+    <h1 class="heading">${escapeHtml(peerLabel(true))} hat die Verbindung verloren</h1>
+    <p class="lead">Vielleicht wurde die Seite geschlossen oder das Internet ist weg. Sobald ${escapeHtml(peerLabel(false))} wieder da ist, geht es an derselben Stelle weiter.</p>
+    <p class="lead waiting">Warte auf ${escapeHtml(peerLabel(false))}</p>
+    <div class="actions">
+      <button class="quiet" type="button" data-action="leave">Runde beenden</button>
     </div>`,
 
   'lobby-host': () => `
@@ -548,7 +668,7 @@ function render(force) {
   if (changed) {
     viewKey = view;
     el.stage.innerHTML = isQuestion ? questionTemplate(s) : templates[view]();
-    el.stage.classList.toggle('timer', view === 'timer' || view === 'done');
+    el.stage.classList.toggle('timer', view === 'timer' || view === 'done' || view === 'peer-left' || view === 'peer-lost');
     const tone = toneFor(view);
     el.body.dataset.tone = tone;
     el.theme.content = { dawn: '#FBE1D6', dusk: '#F3AB9C', night: '#4A1840', deep: '#1E0A22' }[tone];
@@ -591,7 +711,7 @@ function render(force) {
 
   // Verbindungshinweis
   const inSession = state.phase === 'session';
-  el.net.hidden = !inSession || (state.online && !state.denied);
+  el.net.hidden = !inSession || (selfOnline() && !state.denied);
   el.net.textContent = state.denied
     ? 'Zugriff auf die Datenbank verweigert – Regeln prüfen.'
     : 'Verbindung unterbrochen – wird neu aufgebaut …';
@@ -689,9 +809,32 @@ el.stage.addEventListener('submit', (event) => {
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
-  if (state.phase === 'session') keepAwake();
+  if (state.phase === 'session') {
+    keepAwake();
+    // War das Gerät eingefroren, erst auf das nächste Lebenszeichen warten.
+    peerSeen = Date.now();
+  }
   // Lief der Timer im Hintergrund ab, holt tick() den Gong jetzt nach.
   if (ticker) tick();
+  render();
+});
+
+// Tab geschlossen oder Seite verlassen: das Gegenüber erfährt es sofort. Nach
+// einem Neuladen meldet sich das Gerät wieder und die Runde läuft weiter.
+window.addEventListener('pagehide', () => {
+  if (state.phase === 'session' && state.peerId) publish({ away: true });
+});
+
+window.addEventListener('offline', () => render());
+window.addEventListener('online', () => {
+  peerSeen = Date.now();
+  render();
+});
+
+window.addEventListener('pageshow', (event) => {
+  if (!event.persisted || state.phase !== 'session') return;
+  peerSeen = Date.now();
+  publish();
   render();
 });
 

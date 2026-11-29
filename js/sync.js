@@ -53,14 +53,15 @@ function loadMqtt() {
   return mqttLoading;
 }
 
-function connectBroker(mqtt, url, me, timeoutMs) {
+function connectBroker(mqtt, url, me, timeoutMs, will) {
   return new Promise((resolve, reject) => {
     const client = mqtt.connect(url, {
       clientId: `36l_${me}_${Math.random().toString(36).slice(2, 8)}`,
       clean: true,
-      keepalive: 30,
+      keepalive: 10, // ein Abbruch soll schnell auffallen
       connectTimeout: timeoutMs,
       reconnectPeriod: 0, // erst nach erfolgreichem ersten Verbinden einschalten
+      will,
     });
     const fail = (err) => {
       clearTimeout(timer);
@@ -84,6 +85,17 @@ async function openMqtt({ room, me, brokerIndex, onPeer, onStatus }) {
 
   // Wer den Raum eröffnet, nimmt den ersten erreichbaren Broker; der Index
   // steckt im Raumcode, damit das zweite Gerät denselben Broker benutzt.
+  const base = `${TOPIC_PREFIX}/${room}`;
+  const myTopic = `${base}/${me}`;
+  // Letzter Wille: reißt die Verbindung ohne Abmeldung ab (Tab geschlossen,
+  // Netz weg), teilt der Broker dem Gegenüber mit, dass dieses Gerät fort ist.
+  const will = {
+    topic: myTopic,
+    payload: JSON.stringify({ v: 1, will: true, away: true }),
+    qos: 1,
+    retain: true,
+  };
+
   const candidates = brokerIndex == null ? BROKERS.map((_, i) => i) : [brokerIndex];
   let client = null;
   let chosen = -1;
@@ -92,7 +104,7 @@ async function openMqtt({ room, me, brokerIndex, onPeer, onStatus }) {
   outer: for (let round = 0; round < attempts; round++) {
     for (const i of candidates) {
       try {
-        client = await connectBroker(mqtt, BROKERS[i], me, 7000);
+        client = await connectBroker(mqtt, BROKERS[i], me, 7000, will);
         chosen = i;
         break outer;
       } catch (_) {
@@ -102,8 +114,6 @@ async function openMqtt({ room, me, brokerIndex, onPeer, onStatus }) {
   }
   if (!client) throw new Error('Kein Broker erreichbar');
 
-  const base = `${TOPIC_PREFIX}/${room}`;
-  const myTopic = `${base}/${me}`;
   let last = null;
   let closed = false;
 
@@ -145,7 +155,8 @@ async function openMqtt({ room, me, brokerIndex, onPeer, onStatus }) {
     },
     close() {
       closed = true;
-      client.end(true);
+      // Nicht hart trennen: eine eben gesendete Abmeldung soll noch ankommen.
+      client.end(false);
     },
   };
 }
@@ -163,7 +174,8 @@ async function openFirebase({ room, me, onPeer, onStatus }) {
     if (!last || closed) return;
     const body = JSON.stringify(last);
     try {
-      const res = await fetch(`${roomUrl}/${me}.json`, { method: 'PUT', body });
+      // keepalive: die Abmeldung beim Schließen des Tabs wird noch zugestellt.
+      const res = await fetch(`${roomUrl}/${me}.json`, { method: 'PUT', body, keepalive: true });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
     } catch (_) {
       // Später erneut versuchen, sofern inzwischen nichts Neueres ansteht.

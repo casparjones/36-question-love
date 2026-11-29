@@ -681,6 +681,35 @@ body {
   45% { transform: scale(1.04); }
 }
 
+/* Zerbrochenes Herz: das Gegenüber ist gegangen oder nicht mehr erreichbar.
+   Auch hier steht der Endzustand in den Grundregeln. */
+
+.heart-half {
+  fill: #ff5c8a;
+  opacity: 0.6;
+  transform-origin: 100px 156px;
+}
+
+.heart-half.is-me {
+  transform: translate(-7px, 3px) rotate(-8deg);
+  animation: heart-break-me 1.4s cubic-bezier(0.5, 0, 0.2, 1) both;
+}
+
+.heart-half.is-peer {
+  transform: translate(7px, 3px) rotate(8deg);
+  animation: heart-break-peer 1.4s cubic-bezier(0.5, 0, 0.2, 1) both;
+}
+
+@keyframes heart-break-me {
+  0%, 35% { transform: none; opacity: 1; }
+  45% { transform: translate(-1px, 0) rotate(-1deg); opacity: 1; }
+}
+
+@keyframes heart-break-peer {
+  0%, 35% { transform: none; opacity: 1; }
+  45% { transform: translate(1px, 0) rotate(1deg); opacity: 1; }
+}
+
 /* ------------------------------------------------------------ Verbindungshinweis */
 
 .net {
